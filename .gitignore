@@ -1,0 +1,28 @@
+# Build output
+build/
+dist/
+*.spec
+
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Your own sounds and projects must never be uploaded (copyright!)
+tSampler Projects/
+projects/
+samples/
+keymap.json
+
+# Program settings, backups and logs
+app_settings.json
+*.bak
+*.tmp
+tsampler_log.txt
+
+# Editors / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db

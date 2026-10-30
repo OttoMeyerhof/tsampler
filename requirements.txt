@@ -1,0 +1,3 @@
+# Needed to run sampler.py from source. (build.bat also installs pyinstaller.)
+pygame>=2.5,<3
+numpy>=1.26,<3

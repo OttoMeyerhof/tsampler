@@ -1,0 +1,32 @@
+name: Build Windows exe
+
+on:
+  push:
+    tags: ["v*"]          # a tag like v0.1.0 builds and publishes a release
+  workflow_dispatch:       # or run it by hand from the Actions tab
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install packages
+        run: python -m pip install -r requirements.txt pyinstaller
+      - name: Build
+        run: python -m PyInstaller --onefile --windowed --name tSampler sampler.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tSampler-windows
+          path: dist/tSampler.exe
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/tSampler.exe
+          prerelease: true
