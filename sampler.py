@@ -1,9 +1,9 @@
 """
-τSAMPLER
+SAMPLER
 =======
 A 27-pad sampler. Work is organised in projects: on start-up the home page lets you
-create a new project or open an existing one. A project is a folder (inside "tSampler Projects"
-in your Documents folder) that contains one folder per pad (A1 ... C9) and a project.json
+create a new project or open an existing one. A project is a folder (inside the "projects"
+folder next to the program) that contains one folder per pad (A1 ... C9) and a project.json
 file with its keys, modes and mix. Drop audio files (.wav / .mp3 / .ogg) into a pad's folder
 and that pad plays them. The "Home" button brings you back to the home page.
 
@@ -47,7 +47,6 @@ import tempfile
 import time
 import tkinter as tk
 import wave
-import webbrowser
 from tkinter import filedialog, messagebox
 from tkinter import font as tkfont
 
@@ -59,15 +58,7 @@ import pygame
 # >>> EDIT HERE <<<   SETTINGS
 # =============================================================================
 
-APP_TITLE = "\u03c4Sampler"      # shown in window titles and on the home page (tau + Sampler)
-# Name used for files and folders on disk (kept to plain letters so every Windows setup copes).
-APP_FILE_NAME = "tSampler"
-
-# Version shown on the home page and in Settings > About. Change it for every release.
-APP_VERSION = "0.1.0-alpha"
-APP_VERSION_LABEL = "v0.1.0 alpha"
-# Where the project lives on GitHub (shown in Settings > About). Put your own address here.
-PROJECT_URL = "https://github.com/OttoMeyerhof/tsampler"
+APP_TITLE = "Sampler"
 
 # Rows (top to bottom) and columns (left to right).
 # Pad names are made from these, e.g. "A1", "C8".
@@ -180,12 +171,9 @@ THEME_LIGHT = {
 AUDIO_EXTENSIONS = (".wav", ".mp3", ".ogg")
 
 # ---- Projects ----
-# Every project is a folder inside this folder, which is created inside your Documents folder.
-# The project folder is named after the project and contains the pad folders A1 ... C9.
-PROJECTS_FOLDER_NAME = APP_FILE_NAME + " Projects"
-# Earlier versions kept projects in a folder with this name next to the program. If it is found,
-# the home page offers to copy those projects into the new place.
-OLD_PROJECTS_FOLDER_NAME = "projects"
+# Every project is a folder inside this folder (created next to the program). The project
+# folder is named after the project and contains the pad folders A1 ... C9.
+PROJECTS_FOLDER_NAME = "projects"
 
 # File inside each project folder that remembers its keys, modes, mix, tempo ...
 PROJECT_FILE_NAME = "project.json"
@@ -198,19 +186,18 @@ MAX_PROJECT_NAME_LENGTH = 60
 LEGACY_SAMPLES_FOLDER_NAME = "samples"
 LEGACY_KEYMAP_FILE_NAME = "keymap.json"
 
-# How many sounds can play at the same time.
-MAX_SIMULTANEOUS_SOUNDS = 96   # how many sounds can play at the same moment.
-                               # When they are all in use, the OLDEST one is cut off.
+# How many mixer channels are created at start-up. This is only the starting size:
+# when every channel is busy, the mixer doubles its channel count by itself, so there is
+# no fixed limit on how many sounds can play at the same time.
+MAX_SIMULTANEOUS_SOUNDS = 64
+# The most channels the mixer may grow to. Mixing thousands of sounds at once overloads the
+# sound card (stutter, then an audio restart), so past this number the OLDEST sound is cut
+# off to make room instead of growing further.
+MAX_CHANNELS = 512
 
 # If a sound is still 'playing' this many seconds after it should have finished, the program
 # decides the sound card stopped working and restarts the audio by itself.
 STALL_GRACE_SECONDS = 2.0
-# How many copies of the SAME pad may sound at once (they build up when Overlap is ticked and
-# you hit a pad again before its sound has ended). A new copy fades out the pad's oldest one.
-# Short drum sounds end before this matters; raise it for long, layered sounds.
-MAX_COPIES_PER_PAD = 8
-COPY_FADE_MS = 30        # how quickly the oldest copy fades out (milliseconds)
-
 # The silent heartbeat stream must move at least this often (seconds), or audio is restarted.
 STALL_SECONDS = 1.0
 
@@ -354,41 +341,11 @@ def program_folder():
     return os.path.dirname(os.path.abspath(__file__))
 
 
-def documents_folder():
-    """The user's Documents folder (also when Windows has moved it, e.g. to OneDrive)."""
-    if sys.platform.startswith("win"):
-        try:
-            import ctypes
-            buffer = ctypes.create_unicode_buffer(260)
-            if ctypes.windll.shell32.SHGetFolderPathW(0, 5, 0, 0, buffer) == 0 and buffer.value:
-                return buffer.value
-        except Exception:
-            pass
-    folder = os.path.join(os.path.expanduser("~"), "Documents")
-    return folder if os.path.isdir(folder) else os.path.expanduser("~")
-
-
-def data_folder():
-    """Where the program keeps its own settings and log (not your projects)."""
-    if sys.platform.startswith("win") and os.environ.get("APPDATA"):
-        folder = os.path.join(os.environ["APPDATA"], APP_FILE_NAME)
-    else:
-        folder = os.path.join(os.path.expanduser("~"), ".tsampler")
-    try:
-        os.makedirs(folder, exist_ok=True)
-    except OSError:
-        return program_folder()
-    return folder
-
-
 BASE_DIR = program_folder()
-DATA_DIR = data_folder()
-PROJECTS_DIR = os.path.join(documents_folder(), PROJECTS_FOLDER_NAME)
-OLD_PROJECTS_DIR = os.path.join(BASE_DIR, OLD_PROJECTS_FOLDER_NAME)
+PROJECTS_DIR = os.path.join(BASE_DIR, PROJECTS_FOLDER_NAME)
 LEGACY_SAMPLES_DIR = os.path.join(BASE_DIR, LEGACY_SAMPLES_FOLDER_NAME)
 LEGACY_KEYMAP_PATH = os.path.join(BASE_DIR, LEGACY_KEYMAP_FILE_NAME)
-APP_SETTINGS_PATH = os.path.join(DATA_DIR, APP_SETTINGS_FILE_NAME)
-OLD_APP_SETTINGS_PATH = os.path.join(BASE_DIR, APP_SETTINGS_FILE_NAME)   # earlier versions
+APP_SETTINGS_PATH = os.path.join(BASE_DIR, APP_SETTINGS_FILE_NAME)
 
 PAD_NAMES = [f"{r}{c}" for r in ROW_LETTERS for c in COLUMN_NUMBERS]
 MODE_NAMES = [m[0] for m in MODES]
@@ -1395,70 +1352,22 @@ def import_legacy_project(projects_dir, name):
     return path
 
 
-def write_json_safely(path, data):
-    """Saves a .json file so that a crash or power cut can never leave it half written:
-    it is written to a temporary file first, the previous version is kept as  name.bak ,
-    and only then is the new file put in place."""
-    temporary = path + ".tmp"
-    with open(temporary, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
-        f.flush()
-        os.fsync(f.fileno())
-    if os.path.isfile(path):
-        try:
-            shutil.copy2(path, path + ".bak")
-        except OSError:
-            pass
-    os.replace(temporary, path)
-
-
-def read_json_safely(path):
-    """Reads a .json file; if it is missing or damaged, tries the .bak copy. Returns {} if both fail."""
-    for candidate in (path, path + ".bak"):
-        try:
-            with open(candidate, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if isinstance(data, dict):
-                return data
-        except Exception:
-            continue
-    return {}
-
-
 def load_app_settings():
     """Program-wide settings (they belong to the program, not to one project)."""
-    if not os.path.isfile(APP_SETTINGS_PATH) and os.path.isfile(OLD_APP_SETTINGS_PATH):
-        try:                                    # settings from an earlier version
-            shutil.copy2(OLD_APP_SETTINGS_PATH, APP_SETTINGS_PATH)
-        except OSError:
-            pass
-    return read_json_safely(APP_SETTINGS_PATH)
+    try:
+        with open(APP_SETTINGS_PATH, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def save_app_settings(data):
     try:
-        write_json_safely(APP_SETTINGS_PATH, data)
+        with open(APP_SETTINGS_PATH, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
     except Exception:
         pass
-
-
-def old_projects_to_copy():
-    """Projects found next to the program (earlier versions) that are not in Documents yet."""
-    if os.path.abspath(OLD_PROJECTS_DIR) == os.path.abspath(PROJECTS_DIR):
-        return []
-    have = existing_names_in(PROJECTS_DIR)
-    return [(name, path) for name, path, _when in list_projects(OLD_PROJECTS_DIR)
-            if name.lower() not in have]
-
-
-def copy_old_projects():
-    """Copies those projects into the Documents projects folder. The originals stay where they are."""
-    copied = 0
-    os.makedirs(PROJECTS_DIR, exist_ok=True)
-    for name, path in old_projects_to_copy():
-        shutil.copytree(path, os.path.join(PROJECTS_DIR, name))
-        copied += 1
-    return copied
 
 
 class ProjectRow(tk.Canvas):
@@ -1568,7 +1477,7 @@ class HomePage:
         title = tk.Label(brand, text=APP_TITLE, font=(HEADING_FONT_FAMILY, 16, "bold"))
         SKIN.paint(title, bg="home_side", fg="home_text")
         title.grid(row=0, column=1, padx=(12, 0), sticky="sw")
-        tagline = tk.Label(brand, text=APP_VERSION_LABEL, font=(UI_FONT_FAMILY, 9))
+        tagline = tk.Label(brand, text="Keyboard sampler", font=(UI_FONT_FAMILY, 9))
         SKIN.paint(tagline, bg="home_side", fg="home_muted")
         tagline.grid(row=1, column=1, padx=(12, 0), sticky="nw")
 
@@ -1652,28 +1561,15 @@ class HomePage:
         self.new_card.grid_remove()
 
         # ---- offer to import the old "samples" folder
-        notices = tk.Frame(main, bd=0)
-        SKIN.paint(notices, bg="home_bg")
-        notices.grid(row=3, column=0, sticky="ew")
-        self.import_row = tk.Frame(notices, bd=0)
+        self.import_row = tk.Frame(main, bd=0)
         SKIN.paint(self.import_row, bg="home_bg")
-        self.import_row.grid(row=0, column=0, sticky="ew", pady=(0, 14))
+        self.import_row.grid(row=3, column=0, sticky="ew", pady=(0, 14))
         note = tk.Label(self.import_row, anchor="w", font=(UI_FONT_FAMILY, 10),
                         text="Found the \"samples\" folder from an earlier version.")
         SKIN.paint(note, bg="home_bg", fg="home_muted")
         note.pack(side="left")
         RoundButton(self.import_row, text="Import as a project", variant="home_secondary",
                     bg_token="home_bg", padx=14, pady=5, radius=9, command=self.import_old
-                    ).pack(side="left", padx=(12, 0))
-
-        self.old_row = tk.Frame(notices, bd=0)
-        SKIN.paint(self.old_row, bg="home_bg")
-        self.old_row.grid(row=1, column=0, sticky="ew", pady=(0, 14))
-        self.old_note = tk.Label(self.old_row, anchor="w", font=(UI_FONT_FAMILY, 10))
-        SKIN.paint(self.old_note, bg="home_bg", fg="home_muted")
-        self.old_note.pack(side="left")
-        RoundButton(self.old_row, text="Copy to Documents", variant="home_secondary",
-                    bg_token="home_bg", padx=14, pady=5, radius=9, command=self.copy_old
                     ).pack(side="left", padx=(12, 0))
 
         caption = tk.Label(main, text="RECENT", anchor="w", font=(UI_FONT_FAMILY, 9, "bold"))
@@ -1783,13 +1679,6 @@ class HomePage:
             self.import_row.grid()
         else:
             self.import_row.grid_remove()
-        old = old_projects_to_copy()
-        if old:
-            self.old_note.config(text=f"Found {len(old)} project{'s' if len(old) != 1 else ''} "
-                                      "from an earlier version next to the program.")
-            self.old_row.grid()
-        else:
-            self.old_row.grid_remove()
 
     def check_name(self):
         """Live check while typing: tells you at once if the name is unusable or taken."""
@@ -1833,14 +1722,6 @@ class HomePage:
             return
         self.on_open(path)
 
-    def copy_old(self):
-        try:
-            copy_old_projects()
-        except OSError as e:
-            self.show_message(f"Could not copy the projects: {e}")
-            return
-        self.refresh_list()
-
     def import_old(self):
         name = self.name_var.get().strip()
         ok, text = check_project_name(name, existing_names_in(PROJECTS_DIR))
@@ -1861,7 +1742,7 @@ class SettingsWindow:
     """The Settings window: a list of pages on the left, the chosen page on the right.
     To add a page, write a  build_xxx(self, parent)  method and add it to TABS."""
 
-    TABS = [("General", "build_general"), ("Audio", "build_audio"), ("About", "build_about")]
+    TABS = [("General", "build_general"), ("Audio", "build_audio")]
     RATE_CHOICES = [44100, 48000, 96000]
     DRIVER_CHOICES = [("", "Automatic"), ("directsound", "DirectSound"), ("winmm", "WinMM"),
                       ("wasapi", "WASAPI")]
@@ -2061,42 +1942,6 @@ class SettingsWindow:
         self.audio_note.grid(row=9, column=0, sticky="ew", pady=(14, 0))
         self.refresh_audio()
 
-    # ---- About
-    def build_about(self, parent):
-        parent.columnconfigure(0, weight=1)
-        heading = tk.Label(parent, text="About", anchor="w", font=(UI_FONT_FAMILY, 18, "bold"))
-        SKIN.paint(heading, bg="bg", fg="text")
-        heading.grid(row=0, column=0, sticky="ew")
-        card = RoundedBox(parent, fill="cell", outline="field_line", thickness=1, radius=12,
-                          pad=20, outer="bg", fit=True)
-        card.grid(row=1, column=0, sticky="ew", pady=(18, 0))
-        inner = card.inner
-        inner.columnconfigure(0, weight=1)
-
-        def line(row, text, bold=False, muted=False, top=0):
-            label = tk.Label(inner, text=text, anchor="w", justify="left", wraplength=420,
-                             font=(UI_FONT_FAMILY, 11 if bold else 9, "bold" if bold else "normal"))
-            SKIN.paint(label, bg="cell", fg="muted" if muted else "text")
-            label.grid(row=row, column=0, sticky="ew", pady=(top, 0))
-
-        line(0, f"{APP_TITLE}  {APP_VERSION_LABEL}", bold=True)
-        line(1, "A 27-pad keyboard sampler. Free and open source (MIT licence).", muted=True)
-        line(2, "Your projects", bold=True, top=16)
-        line(3, PROJECTS_DIR, muted=True)
-        line(4, "Settings and the log file (tsampler_log.txt)", bold=True, top=12)
-        line(5, DATA_DIR, muted=True)
-        buttons = tk.Frame(inner, bd=0)
-        SKIN.paint(buttons, bg="cell")
-        buttons.grid(row=6, column=0, sticky="w", pady=(16, 0))
-        RoundButton(buttons, text="Open projects folder", padx=14, pady=7, bg_token="cell",
-                    command=lambda: (os.makedirs(PROJECTS_DIR, exist_ok=True),
-                                     open_folder(PROJECTS_DIR))).pack(side="left", padx=(0, 8))
-        RoundButton(buttons, text="Open settings folder", padx=14, pady=7, bg_token="cell",
-                    command=lambda: open_folder(DATA_DIR)).pack(side="left", padx=(0, 8))
-        if "YOUR-NAME" not in PROJECT_URL:
-            RoundButton(buttons, text="Open on GitHub", padx=14, pady=7, bg_token="cell",
-                        command=lambda: webbrowser.open(PROJECT_URL)).pack(side="left")
-
     def choose_audio(self, what, value):
         data = load_app_settings()
         data["audio_rate" if what == "rate" else "audio_driver"] = value
@@ -2172,6 +2017,8 @@ class SamplerApp:
         self.overlap = {}         # pad name -> True / False (Sustain mode only)
         self.choice = {}          # pad name -> chosen audio file name in its folder
         self.loop_on = set()      # loop pads that are currently looping
+        self.voices = []          # pad voices using a channel: (channel, pad, sound, looping, serial)
+        self.voice_serial = 0     # counts voices so the oldest one can be found
         self.save_job = None      # pending delayed save
         self.mix_window = None    # the Mix window, when open
         self.mix_widgets = {}     # pad name -> its widgets on the Mix page
@@ -2191,8 +2038,6 @@ class SamplerApp:
         self.end_mode = {}        # pad name -> "on" or "post"
         self.metronome_on = False
         self.click_sound = None
-        self.voices = collections.deque()   # playing (not looping) sounds, oldest first
-        self.pad_voices = {}                # pad -> its playing copies, oldest first
         self.last_trigger = {}       # pad -> time it was last triggered (stall detection)
         self.last_audio_restart = 0.0
         set_audio_restart_hook(lambda: self.restart_audio("Restarted by you.", force=True))
@@ -2239,7 +2084,12 @@ class SamplerApp:
             os.makedirs(self.pad_dir(name), exist_ok=True)
 
     def load_settings(self):
-        saved = read_json_safely(self.settings_path)
+        saved = {}
+        try:
+            with open(self.settings_path, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+        except Exception:
+            pass
         saved_keys = saved.get("keys", {})
         saved_modes = saved.get("mode", {})
         saved_loops = saved.get("loop", {})   # older versions saved only loop yes/no
@@ -2293,13 +2143,14 @@ class SamplerApp:
 
     def save_settings(self):
         self.save_job = None
-        data = {"app_version": APP_VERSION, "keys": self.keymap, "mode": self.mode, "volume": self.volume,
+        data = {"keys": self.keymap, "mode": self.mode, "volume": self.volume,
                 "decay": self.decay, "overlap": self.overlap,
                 "choice": {n: f for n, f in self.choice.items() if f},
                 "bpm": self.bpm, "quantize": self.quantize_label,
                 "end_quant": self.end_quant, "end_mode": self.end_mode}
         try:
-            write_json_safely(self.settings_path, data)
+            with open(self.settings_path, "w", encoding="utf-8") as f:
+                json.dump(data, f, indent=2)
         except Exception as e:
             self.set_status(f"Could not save settings: {e}")
 
@@ -2572,8 +2423,7 @@ class SamplerApp:
         force=False: only look at pads whose file was added, removed or changed
                      (used by live reload, so playing sounds are not interrupted)."""
         if force:
-            pygame.mixer.stop()
-            self.loop_on.clear()
+            self.stop_all()
             self.sounds.clear()
             self.file_names.clear()
             self.signatures.clear()
@@ -2642,6 +2492,76 @@ class SamplerApp:
         self.reload_job = self.root.after(LIVE_RELOAD_INTERVAL_MS, self.live_reload_tick)
 
     # --------------------------------------------------------------- playback
+    def voice_is_alive(self, voice):
+        """True while a tracked voice is still playing its own sound on its channel."""
+        channel, _name, sound, _looping, _serial = voice
+        try:
+            return channel.get_busy() and channel.get_sound() is sound
+        except Exception:
+            return False
+
+    def prune_voices(self):
+        """Forget voices whose sound has finished (or whose channel was reused)."""
+        self.voices = [v for v in self.voices if self.voice_is_alive(v)]
+
+    def stop_voice(self, voice):
+        """Stop one tracked voice and forget it."""
+        channel, name, _sound, looping, _serial = voice
+        try:
+            channel.stop()
+        except Exception:
+            pass
+        try:
+            self.voices.remove(voice)
+        except ValueError:
+            pass
+        if looping:
+            self.loop_on.discard(name)
+
+    def stop_pad_voices(self, name):
+        """Stop every currently playing voice of this pad."""
+        self.prune_voices()
+        for voice in sorted((v for v in self.voices if v[1] == name), key=lambda v: v[4]):
+            self.stop_voice(voice)
+
+    def grow_channels(self):
+        """Double the mixer's channel pool (up to MAX_CHANNELS). Returns True if it actually grew."""
+        try:
+            current = pygame.mixer.get_num_channels()
+            if current >= MAX_CHANNELS:
+                return False                        # at the ceiling: caller cuts the oldest voice
+            if busy_channels() < current:
+                return False                        # free channels exist, so play() failed for
+                                                    # another reason: growing would not help
+            pygame.mixer.set_num_channels(min(current * 2, MAX_CHANNELS))
+            return pygame.mixer.get_num_channels() > current
+        except Exception:
+            return False
+
+    def start_voice(self, name, sound, loops=0):
+        """Play one copy of a pad's sound. If every channel is busy, grow the mixer's
+        channel pool and try again. Only if the mixer cannot grow at all does it cut the
+        oldest non-looping voice (loops are kept as long as possible).
+        Returns the Channel, or None only when no voice can be started at all."""
+        self.prune_voices()
+        channel = None
+        for _attempt in range(8):
+            channel = sound.play(loops=loops)
+            if channel is not None:
+                break
+            if not self.grow_channels():
+                break
+        if channel is None and self.voices:
+            # Absolute last resort (e.g. the OS refused to allocate more channels).
+            candidates = [v for v in self.voices if not v[3]] or self.voices
+            self.stop_voice(min(candidates, key=lambda v: v[4]))
+            channel = sound.play(loops=loops)
+        if channel is None:
+            return None
+        self.voice_serial += 1
+        self.voices.append((channel, name, sound, loops != 0, self.voice_serial))
+        return channel
+
     def trigger(self, name, quiet=False):
         sound = self.sounds.get(name)
         if sound is None:
@@ -2658,64 +2578,28 @@ class SamplerApp:
                 self.loop_on.discard(name)
                 self.fade_out(name)
             else:
-                sound.stop()
-                channel = self.play_voice(sound, loops=-1, name=name)
-                self.loop_on.add(name)
+                self.stop_pad_voices(name)
+                channel = self.start_voice(name, sound, loops=-1)
+                if channel is not None:
+                    self.loop_on.add(name)
         elif mode == "sustain":
             # Plays the whole sound from one press, even after the key is released.
+            # Overlap off cuts the old copy. Overlap on lets every copy stack.
             if not self.overlap[name]:
-                sound.stop()   # Overlap off: cut the old copy, restart from the beginning
-            channel = self.play_voice(sound, name=name)
+                self.stop_pad_voices(name)
+            channel = self.start_voice(name, sound)
         else:
             # One-shot: plays from the start, only while held (see release_pad).
             # If the sound ends while still held it does NOT repeat.
-            sound.stop()
-            channel = self.play_voice(sound, name=name)
+            self.stop_pad_voices(name)
+            channel = self.start_voice(name, sound)
         trace(f"play {name} {mode} -> {'NO FREE CHANNEL' if channel is None else 'ok'}"
-              f"  busy={busy_channels()}  held={len(self.held_keys)}")
+              f"  busy={busy_channels()}  voices={len(self.voices)}  held={len(self.held_keys)}")
         if channel is None:
-            self.set_status("No free sound channel - restarting audio.")
-            self.restart_audio("No free sound channel.")
+            # Not a device failure: all channels really are busy with something else
+            # (for example untracked sounds). Never reopen the sound card for this.
+            self.set_status("All sound channels are busy - try again.")
         self.paint_pad(name, active=True)
-
-    def play_voice(self, sound, loops=0, name=None):
-        """Plays a sound and keeps track of it.
-        - A pad may have at most MAX_COPIES_PER_PAD copies playing at once: starting another one
-          fades out that pad's oldest copy.
-        - When every sound channel in the program is in use, the oldest playing sound is cut off
-          to make room (like a keyboard or drum machine does) instead of staying silent."""
-        channel = sound.play(loops=loops)
-        if channel is None:
-            stolen = self.steal_oldest_voice()
-            if stolen is None:
-                stolen = pygame.mixer.find_channel(force=True)   # the longest-running channel
-            if stolen is not None:
-                stolen.play(sound, loops=loops)
-                channel = stolen
-        if channel is not None and loops == 0:
-            self.voices.append((channel, sound))
-            while len(self.voices) > 4 * MAX_SIMULTANEOUS_SOUNDS:     # forget finished ones
-                self.voices.popleft()
-            if name is not None:
-                copies = self.pad_voices.setdefault(name, collections.deque())
-                copies.append(channel)
-                # forget copies that have finished (or whose channel now plays something else)
-                alive = [c for c in copies if c.get_busy() and c.get_sound() is sound]
-                copies.clear()
-                copies.extend(alive)
-                while len(copies) > MAX_COPIES_PER_PAD:
-                    oldest = copies.popleft()
-                    oldest.fadeout(COPY_FADE_MS)
-        return channel
-
-    def steal_oldest_voice(self):
-        while self.voices:
-            channel, sound = self.voices.popleft()
-            if channel.get_busy() and channel.get_sound() is sound:
-                trace("voice stolen: all channels were in use")
-                channel.stop()
-                return channel
-        return None
 
     def release_pad(self, name):
         """Called when a pad's key (or mouse button) is let go."""
@@ -2737,6 +2621,7 @@ class SamplerApp:
 
     def stop_all(self):
         pygame.mixer.stop()
+        self.voices.clear()
         self.loop_on.clear()
 
     def poll_playing_state(self):
@@ -2779,7 +2664,7 @@ class SamplerApp:
             self.cancel_live_loop()
         self.loop_on.clear()
         try:
-            pygame.mixer.stop()
+            self.stop_all()
         except Exception:
             pass
         error = start_audio()
@@ -3333,7 +3218,7 @@ class SamplerApp:
                 except Exception:
                     pass
         set_audio_restart_hook(None)
-        pygame.mixer.stop()
+        self.stop_all()
         if self.mix_window is not None:
             try:
                 self.mix_window.destroy()
@@ -3423,7 +3308,7 @@ class Launcher:
 
 AUDIO_RESTART_HOOK = None
 
-# A short memory of the latest key presses and sound events. It is written to tsampler_log.txt
+# A short memory of the latest key presses and sound events. It is written to sampler_log.txt
 # whenever audio is restarted, so a problem can be traced afterwards.
 AUDIO_TRACE = collections.deque(maxlen=250)
 
@@ -3451,11 +3336,11 @@ def set_audio_restart_hook(function):
     AUDIO_RESTART_HOOK = function
 
 
-ERROR_LOG_PATH = os.path.join(DATA_DIR, "tsampler_log.txt")
+ERROR_LOG_PATH = os.path.join(BASE_DIR, "sampler_log.txt")
 
 
 def write_error_log(text):
-    """Adds a line to tsampler_log.txt (in the program's settings folder) (useful when reporting a problem)."""
+    """Adds a line to sampler_log.txt next to the program (useful when reporting a problem)."""
     try:
         with open(ERROR_LOG_PATH, "a", encoding="utf-8") as f:
             f.write(time.strftime("%Y-%m-%d %H:%M:%S  ") + text + "\n")
@@ -3521,7 +3406,7 @@ def start_heartbeat():
     taking audio, so a frozen position means the audio output has stalled."""
     HEARTBEAT["on"] = False
     try:
-        path = os.path.join(tempfile.gettempdir(), "tsampler_silence.wav")
+        path = os.path.join(tempfile.gettempdir(), "sampler_silence.wav")
         if not os.path.exists(path):
             with wave.open(path, "wb") as w:
                 w.setnchannels(1)
